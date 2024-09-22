@@ -19,6 +19,15 @@ __global__ void matrixMultiply(float *A, float *B, float *C, int numARows,
                                int numBColumns, int numCRows,
                                int numCColumns)
 {
+  int row = blockDim.y * blockIdx.y+ threadIdx.y;
+  int column = blockDim.x * blockIdx.x + threadIdx.x;
+  if (row<numARows && column<numBColumns){
+    float sum=0;
+    for (int i=0;i<numAColumns;i++){
+      sum+= A[numAColumns*row +i]*B[numBColumns*i+column];
+    }
+    C[row*numCColumns+column] = sum;
+  }
   //@@ Implement matrix multiplication kernel here
 }
 
@@ -28,6 +37,9 @@ int main(int argc, char **argv) {
   float *hostA; // The A matrix
   float *hostB; // The B matrix
   float *hostC; // The output C matrix
+  float *deviceA;
+  float *deviceB;
+  float *deviceC;
   
   int numARows;    // number of rows in the matrix A
   int numAColumns; // number of columns in the matrix A
@@ -48,34 +60,42 @@ int main(int argc, char **argv) {
   wbLog(TRACE, "The dimensions of B are ", numBRows, " x ", numBColumns);
 
   //@@ Set numCRows and numCColumns
-
+  numCRows = numARows;
+  numCColumns = numBColumns;
 
   //@@ Allocate the hostC matrix
-
+  hostC = (float*)malloc(numCRows*numCColumns*sizeof(float));
 
   //@@ Allocate GPU memory here
-
+  cudaMalloc((void **)&deviceA, numARows * numAColumns * sizeof(float));
+  cudaMalloc((void **)&deviceB, numBRows * numBColumns * sizeof(float));
+  cudaMalloc((void **)&deviceC, numCRows * numCColumns * sizeof(float));
 
   //@@ Copy memory to the GPU here
-
+  cudaMemcpy(deviceA, hostA, numARows * numAColumns * sizeof(float), cudaMemcpyHostToDevice);
+  cudaMemcpy(deviceB, hostB, numBRows * numBColumns * sizeof(float), cudaMemcpyHostToDevice);
 
   //@@ Initialize the grid and block dimensions here
-
+  dim3 dimBlock(16, 16);
+  dim3 dimGrid((numCColumns + dimBlock.x - 1) / dimBlock.x, (numCRows + dimBlock.y - 1) / dimBlock.y);
 
   //@@ Launch the GPU Kernel here
-
+  matrixMultiply<<<dimGrid, dimBlock>>>(deviceA, deviceB, deviceC, numARows, numAColumns, numBRows, numBColumns, numCRows, numCColumns);
   cudaDeviceSynchronize();
   
   //@@ Copy the GPU memory back to the CPU here
-
+  cudaMemcpy(hostC, deviceC, numCRows * numCColumns * sizeof(float), cudaMemcpyDeviceToHost);
 
   //@@ Free the GPU memory here
-
+  cudaFree(deviceA);
+  cudaFree(deviceB);
+  cudaFree(deviceC);
 
   wbSolution(args, hostC, numCRows, numCColumns);
 
   free(hostA);
   free(hostB);
+  free(hostC);
   //@@Free the hostC matrix
 
   return 0;
