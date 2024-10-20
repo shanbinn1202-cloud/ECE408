@@ -20,6 +20,21 @@ __global__ void total(float *input, float *output, int len) {
   //@@ Load a segment of the input vector into shared memory
   //@@ Traverse the reduction tree
   //@@ Write the computed sum of the block to the output vector at the correct index
+  __shared__ float partialSum[BLOCK_SIZE*2];
+  int t = threadIdx.x;
+  int start = blockIdx.x * blockDim.x *2 ;
+  partialSum[t] = (start+t < len) ? input[start+t] : 0.0f;
+  partialSum[t + blockDim.x] = (start + blockDim.x+t < len) ? input[start + blockDim.x+t] : 0.0f;
+
+  for (unsigned int i = blockDim.x;i>=1;i/=2){
+    __syncthreads();
+    if (t<i){
+      partialSum[t] +=partialSum[t+i];
+    }
+  }
+  if (t == 0) {
+    output[blockIdx.x] = partialSum[0];
+  }
 }
 
 int main(int argc, char **argv) {
@@ -28,7 +43,8 @@ int main(int argc, char **argv) {
   float *hostInput;  // The input 1D list
   float *hostOutput; // The output list
   //@@ Initialize device input and output pointers
-
+  float *deviceInput;
+  float *deviceOutput;
   int numInputElements;  // number of elements in the input list
   int numOutputElements; // number of elements in the output list
 
@@ -48,20 +64,22 @@ int main(int argc, char **argv) {
   // The number of output elements in the input is numOutputElements
 
   //@@ Allocate GPU memory
-
+  cudaMalloc((void**)&deviceInput, sizeof(float)*numInputElements);
+  cudaMalloc((void**)&deviceOutput,sizeof(float)*numOutputElements);
 
   //@@ Copy input memory to the GPU
-
+  cudaMemcpy(deviceInput,hostInput, sizeof(float)*numInputElements,cudaMemcpyHostToDevice);
 
   //@@ Initialize the grid and block dimensions here
-
+  dim3 blockDim(BLOCK_SIZE);
+  dim3 gridDim((numInputElements-1)/(BLOCK_SIZE*2)+1);
 
   //@@ Launch the GPU Kernel and perform CUDA computation
-
+  total<<<gridDim, blockDim>>>(deviceInput, deviceOutput, numInputElements);
   
   cudaDeviceSynchronize();  
   //@@ Copy the GPU output memory back to the CPU
-
+  cudaMemcpy(hostOutput,deviceOutput,sizeof(float)*numOutputElements,cudaMemcpyDeviceToHost);
   
   /********************************************************************
    * Reduce output vector on the host
@@ -74,7 +92,8 @@ int main(int argc, char **argv) {
   }
 
   //@@ Free the GPU memory
-
+  cudaFree(deviceInput);
+  cudaFree(deviceOutput);
 
 
   wbSolution(args, hostOutput, 1);
