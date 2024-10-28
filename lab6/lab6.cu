@@ -17,7 +17,7 @@
       return -1;                                                          \
     }                                                                     \
   } while (0)
-__global__ void first_scan(float *input,float *blocksum, int len){
+__global__ void first_scan(float *input,float* output,float *blocksum, int len){
   __shared__ float shared_memory[BLOCK_SIZE*2];
   int thread_id = threadIdx.x;
   int idx = blockDim.x * blockIdx.x*2 + threadIdx.x;
@@ -37,13 +37,13 @@ __global__ void first_scan(float *input,float *blocksum, int len){
   }
   __syncthreads();
   if (idx < len) {
-    input[idx] = shared_memory[thread_id];
+    output[idx] = shared_memory[thread_id];
   }
   if(idx+BLOCK_SIZE<len){
-    input[idx+BLOCK_SIZE] = shared_memory[thread_id+BLOCK_SIZE];
+    output[idx+BLOCK_SIZE] = shared_memory[thread_id+BLOCK_SIZE];
   }
   if (thread_id == blockDim.x - 1) {
-    blocksum[blockIdx.x] = shared_memory[2 * BLOCK_SIZE - 1];
+      blocksum[blockIdx.x] = shared_memory[2 * BLOCK_SIZE - 1];
   }
   
 }
@@ -101,8 +101,13 @@ __global__ void scan(float *output, float *blocksum, int len) {
   //@@ function and call them from the host
   int idx = blockIdx.x * blockDim.x*2 + threadIdx.x;
 
-  if (idx < len) {
-    output[idx] += blocksum[blockIdx.x];
+  if(blockIdx.x>=1){
+    if (idx < len) {
+      output[idx] += blocksum[blockIdx.x-1];
+    }
+    if (idx + BLOCK_SIZE < len) {
+      output[idx + BLOCK_SIZE] += blocksum[blockIdx.x-1];
+    }
   }
 }
 
@@ -111,6 +116,7 @@ int main(int argc, char **argv) {
   float *hostInput;  // The input 1D list
   float *hostOutput; // The output list
   float *deviceInput;
+  float *firstOutput;
   float *deviceOutput;
   float *blocksums;
   int numElements; // number of elements in the list
@@ -126,6 +132,7 @@ int main(int argc, char **argv) {
   // Allocate GPU memory.
   wbCheck(cudaMalloc((void **)&deviceInput, numElements * sizeof(float)));
   wbCheck(cudaMalloc((void **)&deviceOutput, numElements * sizeof(float)));
+  wbCheck(cudaMalloc((void **)&firstOutput, numElements * sizeof(float)));
   wbCheck(cudaMalloc((void **)&blocksums, ((numElements + BLOCK_SIZE - 1) / BLOCK_SIZE) * sizeof(float)));
   int sumn = (numElements + BLOCK_SIZE - 1) / BLOCK_SIZE;
   // Clear output memory.
@@ -141,16 +148,13 @@ int main(int argc, char **argv) {
 
   //@@ Modify this to complete the functionality of the scan
   //@@ on the deivce
-  first_scan<<<gridDim, blockDim>>>(deviceInput, blocksums, numElements);
+  first_scan<<<gridDim, blockDim>>>(deviceInput,firstOutput, blocksums, numElements);
   cudaDeviceSynchronize();
-  post_scan<<<gridDim, blockDim>>>(deviceInput, deviceOutput, numElements);
+  post_scan<<<gridDim, blockDim>>>(firstOutput, deviceOutput, numElements);
   cudaDeviceSynchronize();
-  scan_sum<<<1,sumn>>>(blocksums,sumn);
-
+  scan_sum<<<1,BLOCK_SIZE>>>(blocksums,sumn);
   cudaDeviceSynchronize();
   scan<<<gridDim, blockDim>>>(deviceOutput, blocksums, numElements);
-
-
   cudaDeviceSynchronize();
 
   // Copying output memory to the CPU
@@ -159,6 +163,7 @@ int main(int argc, char **argv) {
 
 
   //@@  Free GPU Memory
+  cudaFree(firstOutput);
   cudaFree(blocksums);
   cudaFree(deviceInput);
   cudaFree(deviceOutput);
