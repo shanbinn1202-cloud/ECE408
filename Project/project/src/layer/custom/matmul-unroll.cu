@@ -3,7 +3,7 @@
 #include "gpu-new-forward.h"
 
 #define TILE_WIDTH 16
-#define BLOCK_SIZE 256
+#define BLOCK_SIZE 16
 
 __global__ void matrix_unrolling_kernel(const float *input, float *output,
                                         const int Batch, const int Channel,
@@ -23,8 +23,6 @@ __global__ void matrix_unrolling_kernel(const float *input, float *output,
     */
     const int Height_out = Height - K + 1;
     const int Width_out = Width - K + 1;
-    (void)Height_out; // silence declared but never referenced warning. remove this line when you start working
-    (void)Width_out; // silence declared but never referenced warning. remove this line when you start working
 
     // We have some nice #defs for you below to simplify indexing. Feel free to use them, or create your own.
     // An example use of these macros:
@@ -33,8 +31,28 @@ __global__ void matrix_unrolling_kernel(const float *input, float *output,
     #define in_4d(i3, i2, i1, i0) input[(i3) * (Channel * Height * Width) + (i2) * (Height * Width) + (i1) * (Width) + i0]
 
     // TODO: Insert your input matrix unrolling kernel code here
-    
+    size_t ckk = Channel*K*K;
+    size_t bhw = Batch*Height_out*Width_out;
+    size_t h_un = blockDim.y * blockIdx.y + threadIdx.y;
+    size_t w_un = blockDim.x * blockIdx.x + threadIdx.x;
+    if (h_un < ckk && w_un < bhw) {
+        size_t c = h_un / (K * K);
+        size_t p = (h_un % (K * K)) / K; 
+        size_t q = (h_un % (K * K)) % K; 
 
+        size_t b = w_un / (Height_out * Width_out); 
+        size_t h = (w_un % (Height_out * Width_out)) / Width_out;
+        size_t w = (w_un % (Height_out * Width_out)) % Width_out;
+
+        size_t input_b = b;
+        size_t input_c = c;
+        size_t input_h = h + p;
+        size_t input_w = w + q;
+
+        float value = in_4d(input_b, input_c, input_h, input_w);
+        size_t index = h_un * bhw + w_un;
+        output[index] = value;
+    }
     #undef in_4d
 }
 
@@ -45,7 +63,7 @@ __global__ void matrixMultiplyShared(const float *A, const float *B, float *C,
                                      int numBRows, int numBColumns,
                                      int numCRows, int numCColumns)
 {
-    __shared__ float tileA[TILE_WIDTH][TILE_WIDTH];
+    __shared__ float tileA[TILE_WIDTH][TILE_WIDTH];     
     __shared__ float tileB[TILE_WIDTH][TILE_WIDTH];
 
     int by = blockIdx.y, bx = blockIdx.x, ty = threadIdx.y, tx = threadIdx.x;
@@ -98,17 +116,28 @@ __global__ void matrix_permute_kernel(const float *input, float *output, int Map
 __host__ void GPUInterface::conv_forward_gpu_prolog(const float *host_output, const float *host_input, const float *host_mask, float **device_output_ptr, float **device_input_ptr, float **device_mask_ptr, const int Batch, const int Map_out, const int Channel, const int Height, const int Width, const int K)
 {
     // TODO: Allocate memory and copy over the relevant data structures to the GPU
+    const int Height_out = Height - K + 1;
+    const int Width_out = Width - K + 1;
+    int input_size = Batch*Channel*Height*Width*sizeof(float);
+    int output_size = Batch*Map_out*Height_out*Width_out*sizeof(float);
+    int mask_size = Map_out*Channel*K*K*sizeof(float);
+    cudaMalloc((void**)device_input_ptr,input_size);
+    cudaMalloc((void**)device_output_ptr,output_size);
+    cudaMalloc((void**)device_mask_ptr,mask_size);
+
+    cudaMemcpy(*device_input_ptr,host_input,input_size,cudaMemcpyHostToDevice);
+    cudaMemcpy(*device_mask_ptr,host_mask,mask_size,cudaMemcpyHostToDevice);
 
     // We pass double pointers for you to initialize the relevant device pointers,
     //  which are passed to the other two functions.
 
     // Useful snippet for error checking
-    // cudaError_t error = cudaGetLastError();
-    // if(error != cudaSuccess)
-    // {
-    //     std::cout<<"CUDA error: "<<cudaGetErrorString(error)<<std::endl;
-    //     exit(-1);
-    // }
+    cudaError_t error = cudaGetLastError();
+    if(error != cudaSuccess)
+    {
+        std::cout<<"CUDA error: "<<cudaGetErrorString(error)<<std::endl;
+        exit(-1);
+    }
 
 }
 
@@ -117,8 +146,6 @@ __host__ void GPUInterface::conv_forward_gpu(float *device_output, const float *
 {
     const int Height_out = Height - K + 1;
     const int Width_out = Width - K + 1;
-    const int Height_unrolled = Channel * K * K;
-    const int Width_unrolled = Batch * Height_out * Width_out;
 
     float *unrolled_matrix;  // Pointer to device memory for storing the unrolled matrix
     float *matmul_output;    // Pointer to device memory for storing the result of matrix multiplication
@@ -126,8 +153,15 @@ __host__ void GPUInterface::conv_forward_gpu(float *device_output, const float *
     cudaMalloc((void**)&matmul_output, (Batch * Map_out * Height_out * Width_out) * sizeof(float));
 
     // TODO: Set the kernel dimensions and call the matrix unrolling kernel.
-
+    size_t ckk = Channel*K*K;
+    size_t bhw = Batch*Height_out*Width_out;
+    dim3 unrollblock(BLOCK_SIZE,BLOCK_SIZE);
+    dim3 unrollgrid((bhw-1)/BLOCK_SIZE+1,(ckk-1)/BLOCK_SIZE+1);
+    matrix_unrolling_kernel<<<unrollgrid,unrollblock>>>(device_input,unrolled_matrix,Batch,Channel,Height,Width,K);
+    cudaDeviceSynchronize();
     // TODO: Set the kernel dimensions and call the matmul kernel
+    matrixMultiplyShared<<<unrollgrid, unrollblock>>>(device_mask, unrolled_matrix, matmul_output, Map_out, ckk, ckk, bhw, Map_out, bhw);
+    cudaDeviceSynchronize();
 
     // Permute the result of matrix multiplication
     const int out_image_size = Height_out * Width_out;
@@ -144,8 +178,13 @@ __host__ void GPUInterface::conv_forward_gpu(float *device_output, const float *
 __host__ void GPUInterface::conv_forward_gpu_epilog(float *host_output, float *device_output, float *device_input, float *device_mask, const int Batch, const int Map_out, const int Channel, const int Height, const int Width, const int K)
 {
     // TODO: Copy the output back to host
-
+    const int Height_out = Height - K + 1;
+    const int Width_out = Width - K + 1;
+    cudaMemcpy(host_output,device_output,sizeof(float)*Map_out*Batch*Height_out*Width_out,cudaMemcpyDeviceToHost);
     // TODO: Free device memory
+    cudaFree(device_input);
+    cudaFree(device_output);
+    cudaFree(device_mask);
 
 }
 
