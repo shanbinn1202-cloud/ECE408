@@ -14,6 +14,16 @@ __global__ void spmvJDSKernel(float *out, int *matColStart, int *matCols,
                               int *matRowPerm, int *matRows,
                               float *matData, float *vec, int dim) {
   //@@ insert spmv kernel for jds format
+  int row = blockIdx.x * blockDim.x + threadIdx.x;
+  if (row < dim) {  
+  float dot = 0;
+  int orig_row = matRowPerm[row];
+  for (int elem = 0; elem < matRows[row]; elem++) { 
+    int idx = matColStart[elem] + row;
+    dot += matData[idx] * vec[matCols[idx]];
+  }
+  out[orig_row] = dot;
+ }
 }
 
 static void spmvJDS(float *out, int *matColStart, int *matCols,
@@ -21,6 +31,7 @@ static void spmvJDS(float *out, int *matColStart, int *matCols,
                     float *vec, int dim) {
 
   //@@ invoke spmv kernel for jds format
+  spmvJDSKernel<<<(dim-1)/256+1, 256>>>(out, matColStart, matCols, matRowPerm, matRows, matData, vec, dim);
 }
 
 int main(int argc, char **argv) {
