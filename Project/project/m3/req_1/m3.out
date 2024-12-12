@@ -1,0 +1,12 @@
+Test batch size: 10000
+Loading fashion-mnist data...Done
+Loading model...Done
+Conv-GPU==
+Layer Time: 314.502 ms
+Op Time: 131.954 ms
+Conv-GPU==
+Layer Time: 215.964 ms
+Op Time: 83.8004 ms
+
+Test Accuracy: 0.8714
+
